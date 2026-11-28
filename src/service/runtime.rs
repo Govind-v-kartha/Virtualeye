@@ -95,6 +95,7 @@ pub fn run_service(paths: DataPaths) -> Result<(), String> {
     let _ = bot_handle.join();
     let _ = sender_handle.join();
     let _ = janitor_handle.join();
+    ctx.history.lock().unwrap_or_else(|e| e.into_inner()).flush();
 
     crate::log_info!("Vigil stopped cleanly");
     Ok(())

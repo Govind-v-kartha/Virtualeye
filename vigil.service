@@ -8,7 +8,7 @@ StartLimitBurst=5
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/vigil start
-Restart=on-failure
+Restart=always
 RestartSec=10
 
 # Run as root to access journald and system controls.
@@ -24,7 +24,7 @@ StandardError=journal
 SyslogIdentifier=vigil
 
 # Allow time for graceful shutdown (sends offline notification).
-TimeoutStopSec=15
+TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target

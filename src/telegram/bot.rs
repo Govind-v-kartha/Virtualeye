@@ -18,7 +18,7 @@ use crate::telegram::ui::{
 };
 use crate::util::time::now_unix;
 
-const LONG_POLL_SECS: u64 = 25;
+const LONG_POLL_SECS: u64 = 10;
 const STALE_THRESHOLD_SECS: i64 = 300;
 const DENIED_ALERT_INTERVAL_SECS: i64 = 3600;
 
@@ -66,9 +66,13 @@ pub fn run_bot(ctx: AppContext) {
     crate::log_info!("bot loop starting");
     let mut offset: i64 = 0;
 
-    if let Err(e) = api::set_my_commands(&ctx.token, BOT_COMMANDS) {
-        crate::log_warn!("setMyCommands error: {e}");
-    }
+    let mut commands_registered = match api::set_my_commands(&ctx.token, BOT_COMMANDS) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::log_warn!("setMyCommands error: {e}");
+            false
+        }
+    };
 
     // Push an online notification to all users on start.
     push_online(&ctx);
@@ -82,6 +86,10 @@ pub fn run_bot(ctx: AppContext) {
                 continue;
             }
         };
+
+        if !commands_registered {
+            commands_registered = api::set_my_commands(&ctx.token, BOT_COMMANDS).is_ok();
+        }
 
         for update in updates {
             offset = update.update_id + 1;
