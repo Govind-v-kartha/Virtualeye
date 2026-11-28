@@ -157,8 +157,8 @@ pub fn handle_features(ctx: &AppContext, chat_id: i64, edit_id: Option<i64>) -> 
     }
     let pairs: Vec<(Feature, bool)> = settings.features.iter().collect();
     let kb = ui::features_keyboard(&pairs);
-    let text = "⚙️ <b>Features</b>\nTap to toggle:".into();
-    reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
+    let text = "⚙️ <b>Features</b>\nTap to toggle:";
+    reply_or_edit(&ctx.token, chat_id, edit_id, text, Some(&kb))
 }
 
 pub fn handle_feature_toggle(

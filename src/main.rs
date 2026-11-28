@@ -67,7 +67,7 @@ fn cmd_pair(paths: &DataPaths, role_arg: Option<&str>) -> Result<(), String> {
         "user" | "" => config::Role::User,
         other => return Err(format!("unknown role: {other}. Use admin or user.")),
     };
-    let pairing = pairing::PairingState::new();
+    let pairing = pairing::PairingState::open(paths.pairing());
     let code = pairing.generate(role);
     println!("Pairing code ({} role, expires in 10 min):\n\n  {code}\n", role.label());
     println!("Send this code to the Vigil bot on Telegram.");

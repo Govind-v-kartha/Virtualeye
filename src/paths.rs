@@ -56,6 +56,11 @@ impl DataPaths {
         self.root.join("cursor.json")
     }
 
+    /// Active one-time pairing code (chmod 600, deleted once consumed/expired).
+    pub fn pairing(&self) -> PathBuf {
+        self.root.join("pairing.json")
+    }
+
     pub fn log_file(&self) -> PathBuf {
         self.log_root.join("vigil.log")
     }

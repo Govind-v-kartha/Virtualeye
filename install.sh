@@ -28,13 +28,18 @@ if [[ ! -f "$BINARY" ]]; then
   exit 1
 fi
 
+# Stop running service if active so the binary can be replaced cleanly.
+if systemctl is-active --quiet vigil; then
+  systemctl stop vigil
+  echo "✓ Stopped running vigil service"
+fi
+
 # Create directories.
 mkdir -p "$DATA_DIR" "$LOG_DIR"
 chmod 700 "$DATA_DIR" "$LOG_DIR"
 
-# Install binary.
-cp "$BINARY" "${INSTALL_DIR}/${BINARY_NAME}"
-chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
+# Install binary (install -m 755 unlinks before writing to avoid ETXTBSY).
+install -m 755 "$BINARY" "${INSTALL_DIR}/${BINARY_NAME}"
 echo "✓ Binary installed to ${INSTALL_DIR}/${BINARY_NAME}"
 
 # Install systemd unit.

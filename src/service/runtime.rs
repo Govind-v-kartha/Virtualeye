@@ -34,7 +34,7 @@ pub fn run_service(paths: DataPaths) -> Result<(), String> {
     let history = Arc::new(Mutex::new(LoginHistory::open(&paths.history())));
 
     let janitor = Arc::new(Janitor::open(&paths.chat_cleanup()));
-    let pairing = Arc::new(PairingState::new());
+    let pairing = Arc::new(PairingState::open(paths.pairing()));
     let stop = StopFlag::new();
     let host = sysinfo::hostname();
 

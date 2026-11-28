@@ -33,7 +33,7 @@ pub fn run_setup(paths: &DataPaths) -> Result<(), String> {
     settings.save(&paths.settings()).map_err(|e| format!("cannot save settings: {e}"))?;
 
     // Generate first admin pairing code.
-    let pairing = crate::pairing::PairingState::new();
+    let pairing = crate::pairing::PairingState::open(paths.pairing());
     let code = pairing.generate(Role::Admin);
 
     println!("\n=== Setup Complete ===");
@@ -42,7 +42,7 @@ pub fn run_setup(paths: &DataPaths) -> Result<(), String> {
     println!("  {code}\n");
     println!("Send this code to your bot on Telegram to become an admin.");
     println!(
-        "Note: pairing codes are one-time and never stored to disk.\n\
+        "Note: pairing codes are one-time and deleted once used or expired.\n\
          Run `vigil pair` to generate a new code after the service starts."
     );
     println!("\nTo start the service: systemctl start vigil");
