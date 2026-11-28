@@ -1,5 +1,6 @@
 //! Shared application context — passed (cloned) into every thread.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::config::SettingsHandle;
@@ -30,6 +31,8 @@ pub struct AppContext {
     pub paths: DataPaths,
     pub host: String,
     pub monitor: Arc<Mutex<MonitorState>>,
+    /// Pending power confirmations: (chat_id, action) → expires_unix.
+    pub pending_confirms: Arc<Mutex<HashMap<(i64, String), i64>>>,
 }
 
 impl AppContext {
@@ -55,6 +58,7 @@ impl AppContext {
             paths,
             host,
             monitor: Arc::new(Mutex::new(MonitorState::default())),
+            pending_confirms: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }

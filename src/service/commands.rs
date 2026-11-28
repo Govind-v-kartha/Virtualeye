@@ -216,9 +216,13 @@ pub fn handle_power_confirm(
         Some(a) => a,
         None => return reply_or_edit(&ctx.token, chat_id, edit_id, "❓ Unknown action.", None),
     };
+    {
+        let mut map = ctx.pending_confirms.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert((chat_id, action.to_string()), now_unix() + 60);
+    }
     let kb = ui::power_confirm_keyboard(action);
     let text = format!(
-        "⚡ <b>POWER</b>\nConfirm: <b>{}</b>\n\n<i>Tap Confirm to proceed.</i>",
+        "⚡ <b>POWER</b>\nConfirm: <b>{}</b>\n\n<i>Tap Confirm within 60 seconds.</i>",
         esc(pa.label(), 64)
     );
     reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
@@ -253,6 +257,32 @@ pub fn handle_power_execute(
             reply_or_edit(&ctx.token, chat_id, edit_id, &format!("❌ Failed: {}", esc(&e, 300)), None)
         }
     }
+}
+
+pub fn handle_power_confirmed_execute(
+    ctx: &AppContext,
+    chat_id: i64,
+    edit_id: Option<i64>,
+    action: &str,
+) -> Result<Option<i64>, ApiError> {
+    let now = now_unix();
+    let valid = {
+        let mut map = ctx.pending_confirms.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (chat_id, action.to_string());
+        let ok = matches!(map.get(&key), Some(&exp) if now < exp);
+        map.remove(&key);
+        ok
+    };
+    if !valid {
+        return reply_or_edit(
+            &ctx.token,
+            chat_id,
+            edit_id,
+            "⌛ Confirmation expired. Use /menu to start again.",
+            Some(&ui::menu_keyboard()),
+        );
+    }
+    handle_power_execute(ctx, chat_id, edit_id, action)
 }
 
 // ── tailscale ─────────────────────────────────────────────────────────────────

@@ -207,7 +207,7 @@ fn dispatch_callback(
 
     // power confirm: cf:<action>
     if let Some(action) = data.strip_prefix(CB_CONFIRM) {
-        return commands::handle_power_execute(ctx, chat_id, edit_id, action);
+        return commands::handle_power_confirmed_execute(ctx, chat_id, edit_id, action);
     }
 
     // power cancel: cx:<action> — just go back to menu
@@ -325,8 +325,8 @@ pub fn run_janitor(ctx: AppContext) {
 // ── online / offline notifications ───────────────────────────────────────────
 
 fn push_online(ctx: &AppContext) {
-    let users = ctx.settings.get().users.clone();
-    if users.is_empty() {
+    let settings = ctx.settings.get();
+    if !settings.lifecycle_notifications || settings.users.is_empty() {
         return;
     }
     let html = format_online(&ctx.host, crate::context::VERSION);
@@ -334,13 +334,13 @@ fn push_online(ctx: &AppContext) {
 }
 
 fn push_offline(ctx: &AppContext) {
-    let users = ctx.settings.get().users.clone();
-    if users.is_empty() {
+    let settings = ctx.settings.get();
+    if !settings.lifecycle_notifications || settings.users.is_empty() {
         return;
     }
     let html = format_offline(&ctx.host);
     // Send directly (can't rely on queue sender being alive).
-    for user in &users {
+    for user in &settings.users {
         let _ = api::send_message(&ctx.token, user.chat_id, &html, "HTML", None);
     }
 }

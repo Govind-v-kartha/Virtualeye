@@ -26,6 +26,7 @@ impl Role {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorizedUser {
+    #[serde(alias = "id")]
     pub chat_id: i64,
     pub username: Option<String>,
     pub first_name: Option<String>,
@@ -49,15 +50,33 @@ impl AuthorizedUser {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub features: FeatureSet,
-    #[serde(default)]
+    #[serde(default, alias = "authorized_users")]
     pub users: Vec<AuthorizedUser>,
     /// Telegram bot username (cached after first getMe call).
     #[serde(default)]
     pub bot_username: Option<String>,
+    /// Send online/offline notifications on start/stop. Default: true.
+    #[serde(default = "defaults::lifecycle_true")]
+    pub lifecycle_notifications: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            features: FeatureSet::default(),
+            users: Vec::new(),
+            bot_username: None,
+            lifecycle_notifications: true,
+        }
+    }
+}
+
+mod defaults {
+    pub fn lifecycle_true() -> bool { true }
 }
 
 impl Settings {
