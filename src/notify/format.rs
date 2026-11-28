@@ -2,7 +2,7 @@
 //! Host is passed explicitly (Linux has no per-event "computer" field).
 
 use super::{EventDetails, NotificationKind};
-use crate::util::time::{fmt_event_time, fmt_time_relative, now_unix};
+use crate::util::time::{fmt_duration, fmt_event_time, fmt_time_relative, now_unix};
 
 /// Threshold: notifications older than this get a late-delivery note.
 pub const LATE_DELIVERY_THRESHOLD_SECS: i64 = 60;
@@ -56,17 +56,15 @@ fn is_bidi_control(c: char) -> bool {
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
-    let mut chars = s.chars();
-    let mut out = String::new();
-    for _ in 0..max {
-        match chars.next() {
-            Some(c) => out.push(c),
-            None => return out,
-        }
+    if max == 0 {
+        return String::new();
     }
-    if chars.next().is_some() {
-        out.push('…');
+    let count = s.chars().count();
+    if count <= max {
+        return s.to_string();
     }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
     out
 }
 
@@ -89,7 +87,7 @@ fn title_for(kind: NotificationKind) -> (&'static str, &'static str) {
         NotificationKind::SshClosed => ("🚪", "SSH SESSION CLOSED"),
         NotificationKind::System => ("ℹ️", "SYSTEM EVENT"),
         NotificationKind::Security => ("🚨", "SECURITY EVENT"),
-        NotificationKind::Online => ("✅", "VIGIL ONLINE"),
+        NotificationKind::Online => ("🟢", "VIGIL ONLINE"),
         NotificationKind::Offline => ("🔴", "VIGIL GOING OFFLINE"),
     }
 }
@@ -143,6 +141,14 @@ pub fn render_event(d: &EventDetails, host: &str) -> String {
     if let Some(sess) = non_empty(&d.session) {
         push_line(&mut out, &format!("📋 Session: {}", esc(sess, MAX_ADDR)));
     }
+    if let Some(reason) = non_empty(&d.reason) {
+        let label = match d.kind {
+            K::FailedLogin | K::SshFailed => "❗ Reason",
+            K::Logout | K::SshClosed => "📝 Type",
+            _ => "📝 Details",
+        };
+        push_line(&mut out, &format!("{label}: {}", esc(reason, MAX_REASON)));
+    }
     for (k, v) in d.extra.iter().take(MAX_EXTRAS) {
         let key = k.trim();
         if key.eq_ignore_ascii_case("key") || key.to_ascii_lowercase().contains("fingerprint") {
@@ -188,16 +194,29 @@ pub fn render_system(emoji: &str, title: &str, lines: &[(String, String)], event
 /// Online startup message.
 pub fn format_online(host: &str, version: &str) -> String {
     render_system(
-        "✅",
+        "🟢",
         "VIGIL ONLINE",
-        &[("Host".into(), host.into()), ("Version".into(), version.into())],
+        &[
+            ("Host".into(), host.into()),
+            ("Version".into(), version.into()),
+            ("Telegram".into(), "🟢 Online".into()),
+        ],
         now_unix(),
     )
 }
 
 /// Offline shutdown message.
-pub fn format_offline(host: &str) -> String {
-    render_system("🔴", "VIGIL GOING OFFLINE", &[("Host".into(), host.into())], now_unix())
+pub fn format_offline(host: &str, reason: &str, uptime_secs: u64) -> String {
+    render_system(
+        "🔴",
+        "VIGIL GOING OFFLINE",
+        &[
+            ("Host".into(), host.into()),
+            ("Reason".into(), reason.into()),
+            ("Uptime".into(), fmt_duration(uptime_secs)),
+        ],
+        now_unix(),
+    )
 }
 
 /// Footnote appended when a notification is delivered late (>60s after the event).
@@ -241,6 +260,7 @@ mod tests {
             source_ip: None,
             source_host: None,
             session: None,
+            reason: None,
             event_unix: T,
             extra: vec![],
         }
@@ -280,17 +300,22 @@ mod tests {
     #[test]
     fn failed_login() {
         let mut d = ev(NotificationKind::FailedLogin);
-        d.extra = vec![("Reason".into(), "Bad password".into())];
+        d.reason = Some("Incorrect password".into());
+        d.extra = vec![("Source".into(), "Lock Screen".into())];
         let s = render_event(&d, "srv");
         assert!(s.starts_with("⚠️ <b>FAILED LINUX LOGIN</b>"));
-        assert!(s.contains("\n🔹 Reason: Bad password"));
+        assert!(s.contains("\n❗ Reason: Incorrect password"));
+        assert!(s.contains("\n🔹 Source: Lock Screen"));
         assert!(s.ends_with("\n❌ Status: Failed"));
     }
 
     #[test]
     fn logout_no_status_line() {
-        let s = render_event(&ev(NotificationKind::Logout), "srv");
+        let mut d = ev(NotificationKind::Logout);
+        d.reason = Some("User-initiated logoff".into());
+        let s = render_event(&d, "srv");
         assert!(s.starts_with("🚪 <b>LINUX LOGOUT</b>"));
+        assert!(s.contains("\n📝 Type: User-initiated logoff"));
         assert!(!s.contains("Status:"));
     }
 

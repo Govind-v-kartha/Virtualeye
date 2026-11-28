@@ -4,6 +4,7 @@ pub struct Session {
     pub id: String,
     pub user: String,
     pub seat: String,
+    pub class: String,
     pub tty: String,
 }
 
@@ -22,11 +23,16 @@ pub fn list_sessions() -> Vec<Session> {
             if parts.len() < 3 {
                 return None;
             }
+            let class = parts.get(5).copied().unwrap_or("").to_string();
+            if matches!(class.as_str(), "manager" | "greeter") {
+                return None;
+            }
             Some(Session {
                 id: parts[0].to_string(),
                 user: parts[2].to_string(),
                 seat: parts.get(3).copied().unwrap_or("").to_string(),
-                tty: parts.get(4).copied().unwrap_or("").to_string(),
+                class,
+                tty: parts.get(6).copied().unwrap_or("").to_string(),
             })
         })
         .collect()

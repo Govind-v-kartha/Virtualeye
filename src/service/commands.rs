@@ -50,11 +50,11 @@ pub fn handle_menu(ctx: &AppContext, chat_id: i64, edit_id: Option<i64>) -> Resu
     let settings = ctx.settings.get();
     let is_admin = settings.is_admin(chat_id);
     let monitor = ctx.monitor.lock().unwrap_or_else(|e| e.into_inner());
-    let login_st = if monitor.login_active { "Active" } else { "Inactive" };
-    let ssh_st = if monitor.ssh_active { "Active" } else { "Inactive" };
+    let (login_active, ssh_active) = (monitor.login_active, monitor.ssh_active);
     drop(monitor);
     let si = crate::sys::sysinfo::read();
-    let text = ui::main_menu_text(&ctx.host, VERSION, ctx.queue.len(), login_st, ssh_st, si.uptime_secs);
+    let svc_uptime = now_unix().saturating_sub(ctx.started_unix).max(0) as u64;
+    let text = ui::main_menu_text(&ctx.host, svc_uptime, login_active, ssh_active, ctx.queue.len(), si.uptime_secs);
     let kb = ui::main_keyboard(is_admin);
     reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
 }
@@ -71,18 +71,20 @@ pub fn handle_status(ctx: &AppContext, chat_id: i64, edit_id: Option<i64>) -> Re
         .map(|s| format!("{} · tty={} · seat={}", s.user, s.tty, s.seat))
         .collect();
     let monitor = ctx.monitor.lock().unwrap_or_else(|e| e.into_inner());
-    let login_st = if monitor.login_active { "Active" } else { "Inactive" };
-    let ssh_st = if monitor.ssh_active { "Active" } else { "Inactive" };
+    let (login_active, ssh_active) = (monitor.login_active, monitor.ssh_active);
     drop(monitor);
+    let svc_uptime = now_unix().saturating_sub(ctx.started_unix).max(0) as u64;
     let (text, kb) = ui::status_screen(
         &ctx.host,
         &os,
         &kernel,
         si.uptime_secs,
+        svc_uptime,
         VERSION,
-        login_st,
-        ssh_st,
+        login_active,
+        ssh_active,
         ctx.queue.len(),
+        ctx.delivered(),
         &session_lines,
     );
     reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
@@ -110,10 +112,8 @@ pub fn handle_battery(ctx: &AppContext, chat_id: i64, edit_id: Option<i64>) -> R
         let (t, kb) = ui::disabled_screen(Feature::BatteryInfo);
         return reply_or_edit(&ctx.token, chat_id, edit_id, &t, Some(&kb));
     }
-    let body = match battery::read() {
-        Some(b) => battery::format_battery(&b),
-        None => "\nNo battery found (desktop system).".to_string(),
-    };
+    let b = battery::read();
+    let body = battery::format_battery(&b);
     let (text, kb) = ui::battery_screen(&body);
     reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
 }
@@ -124,14 +124,11 @@ pub fn handle_history(ctx: &AppContext, chat_id: i64, edit_id: Option<i64>) -> R
     let hist = ctx.history.lock().unwrap_or_else(|e| e.into_inner());
     let raw = hist.last_n(10);
     drop(hist);
-    let entries: Vec<(String, String, Option<String>)> = raw
+    let entries: Vec<(crate::notify::NotificationKind, String, String, String, Option<String>)> = raw
         .iter()
-        .rev()
         .map(|e| {
             let when = fmt_short_datetime(e.event_unix);
-            let user = esc(&e.user, 40);
-            let ip = e.source_ip.as_deref().map(|i| esc(i, 45));
-            (when, user, ip)
+            (e.kind, when, e.user.clone(), e.method.clone(), e.source_ip.clone())
         })
         .collect();
     let (text, kb) = ui::history_screen(&entries);
@@ -220,11 +217,7 @@ pub fn handle_power_confirm(
         let mut map = ctx.pending_confirms.lock().unwrap_or_else(|e| e.into_inner());
         map.insert((chat_id, action.to_string()), now_unix() + 60);
     }
-    let kb = ui::power_confirm_keyboard(action);
-    let text = format!(
-        "⚡ <b>POWER</b>\nConfirm: <b>{}</b>\n\n<i>Tap Confirm within 60 seconds.</i>",
-        esc(pa.label(), 64)
-    );
+    let (text, kb) = ui::confirm_screen(pa, &ctx.host);
     reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
 }
 
@@ -248,13 +241,25 @@ pub fn handle_power_execute(
         None => return reply_or_edit(&ctx.token, chat_id, edit_id, "❓ Unknown action.", None),
     };
     if let Some(mid) = edit_id {
-        let _ = edit(&ctx.token, chat_id, mid, &format!("⚡ Executing: <b>{}</b>…", esc(pa.label(), 64)), None);
+        let _ = edit(&ctx.token, chat_id, mid, ui::power_progress(pa), None);
     }
-    match power::execute(pa) {
-        Ok(()) => Ok(None),
-        Err(e) => {
-            crate::log_error!("power execute {action}: {e}");
-            reply_or_edit(&ctx.token, chat_id, edit_id, &format!("❌ Failed: {}", esc(&e, 300)), None)
+    let res = power::execute(pa);
+    match &res {
+        Ok(m) => crate::log_info!("power execute {action}: {m}"),
+        Err(e) => crate::log_error!("power execute {action}: {e}"),
+    }
+    match pa {
+        power::PowerAction::Lock => {
+            let (text, kb) = ui::lock_result(&res);
+            reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
+        }
+        power::PowerAction::LogoutAll => {
+            let (text, kb) = ui::logout_result(&res);
+            reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
+        }
+        _ => {
+            let (text, kb) = ui::power_result(pa, &ctx.host, &res);
+            reply_or_edit(&ctx.token, chat_id, edit_id, &text, kb.as_ref())
         }
     }
 }
@@ -274,15 +279,57 @@ pub fn handle_power_confirmed_execute(
         ok
     };
     if !valid {
-        return reply_or_edit(
-            &ctx.token,
-            chat_id,
-            edit_id,
-            "⌛ Confirmation expired. Use /menu to start again.",
-            Some(&ui::menu_keyboard()),
-        );
+        let (text, kb) = ui::power_expired(action);
+        return reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb));
     }
     handle_power_execute(ctx, chat_id, edit_id, action)
+}
+
+pub fn handle_power_cancel(
+    ctx: &AppContext,
+    chat_id: i64,
+    edit_id: Option<i64>,
+    action: Option<&str>,
+) -> Result<Option<i64>, ApiError> {
+    let cancelled_label = {
+        let mut map = ctx.pending_confirms.lock().unwrap_or_else(|e| e.into_inner());
+        match action {
+            Some(act) => {
+                map.remove(&(chat_id, act.to_string()));
+                power::PowerAction::from_str(act).map(|p| p.label().to_string())
+            }
+            None => {
+                let keys: Vec<(i64, String)> = map
+                    .keys()
+                    .filter(|(c, _)| *c == chat_id)
+                    .cloned()
+                    .collect();
+                let first = keys.first().and_then(|(_, a)| power::PowerAction::from_str(a).map(|p| p.label().to_string()));
+                for k in keys {
+                    map.remove(&k);
+                }
+                first
+            }
+        }
+    };
+    if let Some(label) = cancelled_label {
+        let (text, kb) = ui::power_cancelled(&label);
+        reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
+    } else if edit_id.is_some() {
+        let (text, kb) = ui::power_cancelled("Action");
+        reply_or_edit(&ctx.token, chat_id, edit_id, &text, Some(&kb))
+    } else {
+        reply_or_edit(&ctx.token, chat_id, edit_id, &ui::nothing_to_cancel(), None)
+    }
+}
+
+pub fn handle_clear(ctx: &AppContext, chat_id: i64) -> Result<Option<i64>, ApiError> {
+    let ids = ctx.janitor.take_for_chat(chat_id);
+    for mid in ids {
+        let _ = api::delete_message(&ctx.token, chat_id, mid);
+    }
+    ctx.janitor.flush();
+    Ok(None)
 }
 
 // ── tailscale ─────────────────────────────────────────────────────────────────

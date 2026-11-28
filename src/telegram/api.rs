@@ -117,6 +117,22 @@ pub fn leave_chat(token: &str, chat_id: i64) -> Result<(), ApiError> {
     Ok(())
 }
 
+pub fn set_my_commands(token: &str, commands: &[(&str, &str)]) -> Result<(), ApiError> {
+    let cmds: Vec<Value> = commands
+        .iter()
+        .map(|(cmd, desc)| json!({"command": cmd, "description": desc}))
+        .collect();
+    let _: Value = call(
+        token,
+        "setMyCommands",
+        json!({
+            "commands": cmds,
+            "scope": {"type": "all_private_chats"}
+        }),
+    )?;
+    Ok(())
+}
+
 /// Validate a bot token by calling getMe. Returns the bot username.
 pub fn validate_token(token: &str) -> Result<String, String> {
     match get_me(token) {

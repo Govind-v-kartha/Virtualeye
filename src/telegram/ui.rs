@@ -91,19 +91,26 @@ pub fn main_keyboard(is_admin: bool) -> Kb {
     Kb::new(rows)
 }
 
-pub fn main_menu_text(host: &str, version: &str, queued: usize, login_st: &str, ssh_st: &str, uptime_secs: u64) -> String {
+pub fn main_menu_text(
+    host: &str,
+    service_uptime_secs: u64,
+    login_active: bool,
+    ssh_active: bool,
+    queued: usize,
+    uptime_secs: u64,
+) -> String {
+    let login = if login_active { "🟢 Active" } else { "🔴 Inactive" };
+    let ssh = if ssh_active { "🟢 Active" } else { "🔴 Inactive" };
     format!(
         "🖥 <b>VIGIL REMOTE CONTROL</b>\n\
          ━━━━━━━━━━━━━━━━━━\n\
          🟢 <b>Online</b> · <code>{host}</code>\n\
-         ⏱ Uptime: {uptime} · v{version}\n\
+         ⏱ Uptime: {uptime} · Service: {svc}\n\
          🔐 Login monitor: {login} · SSH: {ssh}\n\
          📬 Queued alerts: {queued}",
         host = esc(host, 64),
-        version = esc(version, 32),
         uptime = fmt_duration(uptime_secs),
-        login = esc(login_st, 32),
-        ssh = esc(ssh_st, 32),
+        svc = fmt_duration(service_uptime_secs),
     )
 }
 
@@ -114,24 +121,30 @@ pub fn status_screen(
     os: &str,
     kernel: &str,
     uptime_secs: u64,
+    service_uptime_secs: u64,
     version: &str,
-    login_st: &str,
-    ssh_st: &str,
+    login_active: bool,
+    ssh_active: bool,
     queued: usize,
+    delivered: u64,
     sessions: &[String],
 ) -> (String, Kb) {
+    let login_st = if login_active { "🟢 Active" } else { "🔴 Inactive" };
+    let ssh_st = if ssh_active { "🟢 Active" } else { "🔴 Inactive" };
     let mut s = String::with_capacity(512);
     s.push_str("📊 <b>SYSTEM STATUS</b>\n");
     s.push_str(&format!("\n🖥 Host: <code>{}</code>", esc(host, 64)));
     s.push_str(&format!("\n🐧 OS: {}", esc(os, 128)));
     s.push_str(&format!("\n🔧 Kernel: {}", esc(kernel, 128)));
     s.push_str(&format!("\n⏱ Uptime: {}", fmt_duration(uptime_secs)));
+    s.push_str(&format!("\n⚙️ Service uptime: {}", fmt_duration(service_uptime_secs)));
     if !version.is_empty() {
         s.push_str(&format!(" · v{}", esc(version, 32)));
     }
-    s.push_str(&format!("\n🔐 Login monitor: {}", esc(login_st, 32)));
-    s.push_str(&format!("\n🔑 SSH monitor: {}", esc(ssh_st, 32)));
-    s.push_str(&format!("\n📬 Queued alerts: {queued}"));
+    s.push_str("\n📡 Telegram: 🟢 Online");
+    s.push_str(&format!("\n🔐 Login monitor: {login_st}"));
+    s.push_str(&format!("\n🔑 SSH monitor: {ssh_st}"));
+    s.push_str(&format!("\n📬 Queued alerts: {queued} · Delivered: {delivered}"));
     if !sessions.is_empty() {
         s.push_str("\n\n👥 <b>Sessions</b>");
         for sess in sessions.iter().take(10) {
@@ -160,16 +173,36 @@ pub fn battery_screen(body: &str) -> (String, Kb) {
 
 // ── login history ─────────────────────────────────────────────────────────────
 
-pub fn history_screen(entries: &[(String, String, Option<String>)]) -> (String, Kb) {
-    // entries: (compact_time, user, source_ip)
+pub fn history_screen(
+    entries: &[(crate::notify::NotificationKind, String, String, String, Option<String>)],
+) -> (String, Kb) {
+    use crate::notify::NotificationKind as K;
     let mut s = String::from("📜 <b>LOGIN HISTORY</b>\n");
     if entries.is_empty() {
         s.push_str("\n<i>No login events recorded yet.</i>");
     } else {
         s.push_str(&format!("<i>Last {} events, newest first</i>\n", entries.len()));
-        for (when, user, ip) in entries {
+        for (kind, when, user, method, ip) in entries {
+            let w = esc(when, 20);
+            let u = esc(user, 40);
+            let m = if method.trim().is_empty() { "login".to_string() } else { esc(method, 40) };
             let ip_part = ip.as_deref().map(|i| format!(" · {}", esc(i, 45))).unwrap_or_default();
-            s.push_str(&format!("\n• {} · {}{}", esc(when, 20), esc(user, 40), ip_part));
+            let line = match kind {
+                K::Login => format!("🟢 {w} · {u} · {m}{ip_part}"),
+                K::FailedLogin => format!("🔴 {w} · {u} · failed{ip_part}"),
+                K::Logout => format!("🚪 {w} · {u} · logout"),
+                K::SshLogin => match ip.as_deref() {
+                    Some(i) => format!("🔐 {w} · {u} · SSH {}", esc(i, 45)),
+                    None => format!("🔐 {w} · {u} · SSH"),
+                },
+                K::SshFailed => match ip.as_deref() {
+                    Some(i) => format!("🔴 {w} · {u} · SSH failed {}", esc(i, 45)),
+                    None => format!("🔴 {w} · {u} · SSH failed"),
+                },
+                K::SshClosed => format!("🚪 {w} · {u} · SSH logout"),
+                _ => format!("ℹ️ {w} · {u} · {m}"),
+            };
+            s.push_str(&format!("\n{line}"));
         }
     }
     (s, refresh_back_keyboard(NAV_HISTORY))
@@ -242,11 +275,89 @@ pub fn power_menu_keyboard() -> Kb {
     ])
 }
 
-pub fn power_confirm_keyboard(action: &str) -> Kb {
+pub fn power_confirm_keyboard(action: &str, label: &str) -> Kb {
     Kb::new(vec![vec![
-        btn("✅ Confirm", &format!("{CB_CONFIRM}{action}")),
+        btn(&format!("✅ Confirm {label}"), &format!("{CB_CONFIRM}{action}")),
         btn("❌ Cancel", &format!("{CB_CANCEL}{action}")),
     ]])
+}
+
+pub fn confirm_screen(action: crate::sys::power::PowerAction, host: &str) -> (String, Kb) {
+    use crate::sys::power::PowerAction as P;
+    let warning = match action {
+        P::Shutdown | P::Restart => "Open apps will be closed. Unsaved work may be lost.",
+        P::Sleep => "The machine will be unreachable until it wakes up.",
+        P::Hibernate => "The machine will save its state to disk and power off until switched on.",
+        P::LogoutAll => "All active user sessions will be terminated.",
+        P::Lock => "Active sessions will be locked.",
+    };
+    let s = format!(
+        "⚠️ <b>CONFIRM {}</b>\n\n🖥 Host: <code>{}</code>\n{}\n⏳ Expires in 1 minute.",
+        action.label().to_uppercase(),
+        esc(host, 64),
+        warning,
+    );
+    (s, power_confirm_keyboard(action.as_str(), action.label()))
+}
+
+pub fn power_progress(action: crate::sys::power::PowerAction) -> &'static str {
+    use crate::sys::power::PowerAction as P;
+    match action {
+        P::Shutdown => "⏳ Shutting down…",
+        P::Restart => "⏳ Restarting…",
+        P::Sleep => "⏳ Going to sleep…",
+        P::Hibernate => "⏳ Hibernating…",
+        P::Lock => "⏳ Locking screen…",
+        P::LogoutAll => "⏳ Logging out…",
+    }
+}
+
+pub fn power_result(
+    action: crate::sys::power::PowerAction,
+    host: &str,
+    r: &Result<String, String>,
+) -> (String, Option<Kb>) {
+    use crate::sys::power::PowerAction as P;
+    let h = esc(host, 64);
+    match r {
+        Ok(_) => {
+            let s = match action {
+                P::Shutdown => format!("✅ Shutdown initiated — {h} is powering off."),
+                P::Restart => format!("✅ Restart initiated — {h} is restarting."),
+                P::Sleep => format!("💤 {h} is going to sleep now."),
+                P::Hibernate => format!("🌙 {h} is hibernating now."),
+                P::Lock => "🔒 Screen locked.".into(),
+                P::LogoutAll => "🚪 User sessions logged out.".into(),
+            };
+            (s, Some(menu_keyboard()))
+        }
+        Err(e) => (
+            format!("❌ {} failed: {}", action.label(), esc(e, 300)),
+            Some(menu_keyboard()),
+        ),
+    }
+}
+
+pub fn lock_result(r: &Result<String, String>) -> (String, Kb) {
+    match r {
+        Ok(msg) => (format!("🔒 {}", esc(msg, 300)), menu_keyboard()),
+        Err(e) => (format!("❌ Lock failed: {}", esc(e, 300)), menu_keyboard()),
+    }
+}
+
+pub fn logout_result(r: &Result<String, String>) -> (String, Kb) {
+    match r {
+        Ok(msg) => (format!("🚪 {}", esc(msg, 300)), menu_keyboard()),
+        Err(e) => (format!("❌ Logout failed: {}", esc(e, 300)), menu_keyboard()),
+    }
+}
+
+pub fn power_expired(action: &str) -> (String, Kb) {
+    (format!("⌛ Confirmation expired. Send /{action} again."), menu_keyboard())
+}
+
+pub fn power_cancelled(label: &str) -> (String, Kb) {
+    (format!("❌ {label} cancelled."), menu_keyboard())
 }
 
 // ── users ─────────────────────────────────────────────────────────────────────
@@ -344,6 +455,17 @@ pub fn admin_only_screen() -> (String, Kb) {
 
 pub fn unknown_command_screen() -> (String, Kb) {
     ("❓ Unknown command. Send /help for the list.".to_string(), back_keyboard())
+}
+
+pub fn plain_text_hint() -> (String, Kb) {
+    (
+        "ℹ️ I only understand commands. Open the control panel with /menu or see /help.".to_string(),
+        Kb::new(vec![vec![nav_btn("🏠 Open Menu", NAV_MAIN)]]),
+    )
+}
+
+pub fn already_paired_screen() -> (String, Kb) {
+    (crate::service::text::ALREADY_PAIRED.to_string(), menu_keyboard())
 }
 
 pub fn nothing_to_cancel() -> String {

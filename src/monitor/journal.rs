@@ -1,12 +1,11 @@
 //! Journal monitor: spawns journalctl and feeds login/ssh events into the queue.
 
 use std::io::{BufRead, BufReader};
-use std::sync::Arc;
 
 use crate::context::AppContext;
 use crate::features::Feature;
+use crate::monitor::login::LoginTracker;
 use crate::notify::format::format_event;
-use crate::notify::queue::NotificationQueue;
 
 pub fn run(ctx: AppContext) {
     crate::log_info!("journal monitor starting");
@@ -38,7 +37,34 @@ pub fn run(ctx: AppContext) {
 fn run_once(ctx: &AppContext) {
     let cursor = load_cursor(&ctx.paths);
     let mut cmd = std::process::Command::new("journalctl");
-    cmd.args(["--output=json", "-f", "-n", "0", "-t", "sshd", "-t", "systemd-logind"]);
+    cmd.args([
+        "--output=json",
+        "-f",
+        "-n",
+        "0",
+        "-t",
+        "systemd-logind",
+        "-t",
+        "sshd",
+        "-t",
+        "sshd-session",
+        "-t",
+        "unix_chkpwd",
+        "-t",
+        "gdm-password]",
+        "-t",
+        "gdm-password",
+        "-t",
+        "sudo",
+        "-t",
+        "su",
+        "-t",
+        "login",
+        "-t",
+        "lightdm",
+        "-t",
+        "sddm",
+    ]);
     if let Some(c) = &cursor {
         cmd.arg(format!("--after-cursor={c}"));
     }
@@ -63,6 +89,8 @@ fn run_once(ctx: &AppContext) {
     };
 
     let reader = BufReader::new(stdout);
+    let mut tracker = LoginTracker::new();
+    tracker.seed_active_sessions();
     let mut last_cursor: Option<String> = None;
     let mut cursor_dirty = false;
 
@@ -87,7 +115,7 @@ fn run_once(ctx: &AppContext) {
             cursor_dirty = true;
         }
 
-        process_entry(ctx, &entry);
+        process_entry(ctx, &mut tracker, &entry);
 
         // Persist cursor periodically.
         if cursor_dirty {
@@ -102,12 +130,12 @@ fn run_once(ctx: &AppContext) {
     let _ = child.wait();
 }
 
-fn process_entry(ctx: &AppContext, entry: &serde_json::Value) {
+fn process_entry(ctx: &AppContext, tracker: &mut LoginTracker, entry: &serde_json::Value) {
     let settings = ctx.settings.get();
 
-    // Try as systemd-logind login/logout.
+    // Try as systemd-logind / local PAM login, unlock, logout, or failed password.
     if settings.features.is_enabled(Feature::LoginMonitoring) {
-        if let Some(detail) = crate::monitor::login::parse(entry) {
+        if let Some(detail) = tracker.parse(entry) {
             let enabled = match detail.kind {
                 crate::notify::NotificationKind::Login => {
                     settings.features.is_enabled(Feature::LoginNotifications)
@@ -158,11 +186,14 @@ fn push_event(ctx: &AppContext, detail: crate::notify::EventDetails) {
         kind,
         crate::notify::NotificationKind::Login
             | crate::notify::NotificationKind::Logout
+            | crate::notify::NotificationKind::FailedLogin
             | crate::notify::NotificationKind::SshLogin
+            | crate::notify::NotificationKind::SshFailed
             | crate::notify::NotificationKind::SshClosed
     ) {
-        let mut hist = ctx.history.lock().unwrap_or_else(|e| e.into_inner());
+        let hist = ctx.history.lock().unwrap_or_else(|e| e.into_inner());
         hist.push(&detail);
+        hist.flush_if_due();
     }
 }
 

@@ -86,6 +86,25 @@ impl Janitor {
         self.untrack(chat_id, message_id);
     }
 
+    /// Take and untrack all messages for `chat_id` (used by `/clear`).
+    pub fn take_for_chat(&self, chat_id: i64) -> Vec<i64> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ids = Vec::new();
+        guard.file.messages.retain(|m| {
+            if m.chat_id == chat_id {
+                ids.push(m.message_id);
+                false
+            } else {
+                true
+            }
+        });
+        if !ids.is_empty() {
+            guard.dirty = true;
+            self.persist_if_due(&mut guard);
+        }
+        ids
+    }
+
     fn persist_if_due(&self, st: &mut State) {
         if !st.dirty {
             return;

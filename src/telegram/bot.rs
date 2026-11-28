@@ -1,9 +1,11 @@
 //! Telegram bot: long-poll loop, message dispatch, sender loop, janitor loop.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::context::AppContext;
-use crate::notify::format::{format_offline, format_online};
+use crate::notify::format::{esc, format_offline, format_online, format_security};
 use crate::notify::NotificationKind;
 use crate::service::commands::{self, handle_pair};
 use crate::telegram::api::{self, ApiError};
@@ -18,12 +20,55 @@ use crate::util::time::now_unix;
 
 const LONG_POLL_SECS: u64 = 25;
 const STALE_THRESHOLD_SECS: i64 = 300;
+const DENIED_ALERT_INTERVAL_SECS: i64 = 3600;
+
+static DENIED_LAST_ALERT: std::sync::OnceLock<Mutex<HashMap<i64, i64>>> = std::sync::OnceLock::new();
+
+fn should_alert_unauthorized(chat_id: i64, now: i64) -> bool {
+    let lock = DENIED_LAST_ALERT.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&prev) = map.get(&chat_id) {
+        if now >= prev && now - prev < DENIED_ALERT_INTERVAL_SECS {
+            return false;
+        }
+    }
+    if map.len() >= 256 {
+        map.retain(|_, t| now - *t < DENIED_ALERT_INTERVAL_SECS);
+    }
+    map.insert(chat_id, now);
+    true
+}
+
+const BOT_COMMANDS: &[(&str, &str)] = &[
+    ("menu", "Open the control panel"),
+    ("status", "System status"),
+    ("network", "Network information"),
+    ("battery", "Battery status"),
+    ("history", "Recent logins"),
+    ("features", "Switch features on or off"),
+    ("tailscale", "Tailscale status and Up/Down"),
+    ("lock", "Lock the screen (immediate)"),
+    ("logout", "Log off active sessions"),
+    ("shutdown", "Shut down (asks for confirmation)"),
+    ("restart", "Restart (asks for confirmation)"),
+    ("sleep", "Sleep (asks for confirmation)"),
+    ("hibernate", "Hibernate (asks for confirmation)"),
+    ("cancel", "Cancel a pending confirmation"),
+    ("clear", "Delete menus and replies from this chat"),
+    ("users", "Paired Telegram accounts"),
+    ("pair", "Pair this Telegram account with a code"),
+    ("help", "All commands and the security policy"),
+];
 
 // ── bot loop ──────────────────────────────────────────────────────────────────
 
 pub fn run_bot(ctx: AppContext) {
     crate::log_info!("bot loop starting");
     let mut offset: i64 = 0;
+
+    if let Err(e) = api::set_my_commands(&ctx.token, BOT_COMMANDS) {
+        crate::log_warn!("setMyCommands error: {e}");
+    }
 
     // Push an online notification to all users on start.
     push_online(&ctx);
@@ -101,7 +146,7 @@ fn handle_message(ctx: &AppContext, msg: Message) -> Result<(), ApiError> {
     }
 
     if !authorized {
-        // Log unauthorized access and leave group chats.
+        // Log unauthorized access, leave group chats, and alert paired users (1/hr per sender).
         let uname = from.username.as_deref().unwrap_or("?");
         crate::log_warn!("SECURITY: unauthorized message from chat_id={chat_id} username={uname}");
         if msg.chat.chat_type != "private" {
@@ -110,32 +155,76 @@ fn handle_message(ctx: &AppContext, msg: Message) -> Result<(), ApiError> {
             let _ = api::send_message(
                 &ctx.token,
                 chat_id,
-                crate::service::text::UNAUTHORIZED,
+                "⛔ Access denied. This bot is private.",
                 "HTML",
                 None,
             );
+            if should_alert_unauthorized(chat_id, now) {
+                let mut who = from.first_name.clone().unwrap_or_else(|| "Unknown".into());
+                if let Some(u) = &from.username {
+                    who.push_str(&format!(" (@{u})"));
+                }
+                let html = format_security(
+                    "🚨",
+                    "UNAUTHORIZED BOT ACCESS",
+                    &[
+                        ("From".into(), format!("{} · <code>{}</code>", esc(&who, 64), chat_id)),
+                        ("Message".into(), esc(&text, 64)),
+                    ],
+                    &ctx.host,
+                );
+                let _ = ctx.queue.push(NotificationKind::Security, now, html, None);
+            }
         }
         return Ok(());
     }
 
-    // Authorized users: dispatch slash commands or show menu.
-    let new_mid = match text.split_whitespace().next().unwrap_or("") {
-        "/menu"       => commands::handle_menu(ctx, chat_id, None)?,
-        "/status"     => commands::handle_status(ctx, chat_id, None)?,
-        "/network"    => commands::handle_network(ctx, chat_id, None)?,
-        "/battery"    => commands::handle_battery(ctx, chat_id, None)?,
-        "/history"    => commands::handle_history(ctx, chat_id, None)?,
-        "/features"   => commands::handle_features(ctx, chat_id, None)?,
-        "/tailscale"  => commands::handle_tailscale_menu(ctx, chat_id, None)?,
-        "/users"      => commands::handle_users(ctx, chat_id, None)?,
-        "/help"       => commands::handle_help(ctx, chat_id, None)?,
-        "/shutdown"   => commands::handle_power_confirm(ctx, chat_id, None, "shutdown")?,
-        "/restart"    => commands::handle_power_confirm(ctx, chat_id, None, "restart")?,
-        "/sleep"      => commands::handle_power_confirm(ctx, chat_id, None, "sleep")?,
-        "/hibernate"  => commands::handle_power_confirm(ctx, chat_id, None, "hibernate")?,
-        "/lock"       => commands::handle_power_execute(ctx, chat_id, None, "lock")?,
-        "/logout"     => commands::handle_power_confirm(ctx, chat_id, None, "logout")?,
-        _             => commands::handle_menu(ctx, chat_id, None)?,
+    // Authorized users: dispatch slash commands or show menu/hint.
+    let mut parts = text.split_whitespace();
+    let raw_cmd = parts.next().unwrap_or("");
+    let cmd_name = raw_cmd.split('@').next().unwrap_or("");
+    let arg = parts.next().unwrap_or("").to_ascii_lowercase();
+
+    let new_mid = match cmd_name {
+        "/start" | "/menu" => commands::handle_menu(ctx, chat_id, None)?,
+        "/status"          => commands::handle_status(ctx, chat_id, None)?,
+        "/network"         => commands::handle_network(ctx, chat_id, None)?,
+        "/battery"         => commands::handle_battery(ctx, chat_id, None)?,
+        "/history"         => commands::handle_history(ctx, chat_id, None)?,
+        "/features"        => commands::handle_features(ctx, chat_id, None)?,
+        "/tailscale" => match arg.as_str() {
+            "up"   => commands::handle_tailscale_toggle(ctx, chat_id, None, true)?,
+            "down" => commands::handle_tailscale_toggle(ctx, chat_id, None, false)?,
+            _      => commands::handle_tailscale_menu(ctx, chat_id, None)?,
+        },
+        "/users"           => commands::handle_users(ctx, chat_id, None)?,
+        "/help"            => commands::handle_help(ctx, chat_id, None)?,
+        "/pair" => {
+            let (t, kb) = crate::telegram::ui::already_paired_screen();
+            let r = api::send_message(&ctx.token, chat_id, &t, "HTML", Some(&kb))?;
+            Some(r.message_id)
+        }
+        "/shutdown"        => commands::handle_power_confirm(ctx, chat_id, None, "shutdown")?,
+        "/restart"         => commands::handle_power_confirm(ctx, chat_id, None, "restart")?,
+        "/sleep"           => commands::handle_power_confirm(ctx, chat_id, None, "sleep")?,
+        "/hibernate"       => commands::handle_power_confirm(ctx, chat_id, None, "hibernate")?,
+        "/lock"            => commands::handle_power_execute(ctx, chat_id, None, "lock")?,
+        "/logout"          => commands::handle_power_execute(ctx, chat_id, None, "logout")?,
+        "/cancel"          => commands::handle_power_cancel(ctx, chat_id, None, None)?,
+        "/clear"           => {
+            let _ = api::delete_message(&ctx.token, chat_id, msg.message_id);
+            commands::handle_clear(ctx, chat_id)?
+        }
+        c if c.starts_with('/') => {
+            let (t, kb) = crate::telegram::ui::unknown_command_screen();
+            let r = api::send_message(&ctx.token, chat_id, &t, "HTML", Some(&kb))?;
+            Some(r.message_id)
+        }
+        _ => {
+            let (t, kb) = crate::telegram::ui::plain_text_hint();
+            let r = api::send_message(&ctx.token, chat_id, &t, "HTML", Some(&kb))?;
+            Some(r.message_id)
+        }
     };
     if let Some(mid) = new_mid {
         ctx.janitor.track(chat_id, mid);
@@ -210,9 +299,9 @@ fn dispatch_callback(
         return commands::handle_power_confirmed_execute(ctx, chat_id, edit_id, action);
     }
 
-    // power cancel: cx:<action> — just go back to menu
-    if data.starts_with(CB_CANCEL) {
-        return commands::handle_menu(ctx, chat_id, edit_id);
+    // power cancel: cx:<action>
+    if let Some(action) = data.strip_prefix(CB_CANCEL) {
+        return commands::handle_power_cancel(ctx, chat_id, edit_id, Some(action));
     }
 
     // power action: pw:<action> → show confirm
@@ -277,6 +366,7 @@ fn drain_queue(ctx: &AppContext) {
             }
             match api::send_message(&ctx.token, user.chat_id, &notif.html, "HTML", None) {
                 Ok(r) => {
+                    ctx.note_delivered();
                     // Permanent notifications are not tracked for auto-deletion.
                     if !notif.kind.is_permanent() {
                         ctx.janitor.track(user.chat_id, r.message_id);
@@ -338,7 +428,8 @@ fn push_offline(ctx: &AppContext) {
     if !settings.lifecycle_notifications || settings.users.is_empty() {
         return;
     }
-    let html = format_offline(&ctx.host);
+    let uptime = now_unix().saturating_sub(ctx.started_unix).max(0) as u64;
+    let html = format_offline(&ctx.host, "Service stopping", uptime);
     // Send directly (can't rely on queue sender being alive).
     for user in &settings.users {
         let _ = api::send_message(&ctx.token, user.chat_id, &html, "HTML", None);

@@ -6,7 +6,7 @@ use crate::notify::{EventDetails, NotificationKind};
 /// Returns None if the entry is not an SSH event we care about.
 pub fn parse(entry: &serde_json::Value) -> Option<EventDetails> {
     let identifier = entry["SYSLOG_IDENTIFIER"].as_str().unwrap_or("");
-    if identifier != "sshd" {
+    if identifier != "sshd" && identifier != "sshd-session" {
         return None;
     }
 
@@ -43,28 +43,34 @@ fn parse_accepted(msg: &str, event_unix: i64) -> Option<EventDetails> {
     let rest = &after_accepted[space + 1..];
 
     let (user, ip) = parse_for_from(rest)?;
+    let mut extra = Vec::new();
+    if let Some(port) = extract_port(rest) {
+        extra.push(("Port".into(), port));
+    }
 
     Some(EventDetails {
         kind: NotificationKind::SshLogin,
         user,
         method: format!("SSH ({method})"),
         source_ip: Some(ip),
-        source_host: None,
-        session: None,
         event_unix,
-        extra: Vec::new(),
+        extra,
+        ..Default::default()
     })
 }
 
 fn parse_failed(msg: &str, event_unix: i64) -> Option<EventDetails> {
-    let (user, ip) = if let Some(rest) = msg.strip_prefix("Failed ") {
+    let (user, ip, reason) = if let Some(rest) = msg.strip_prefix("Failed ") {
         // "Failed METHOD for USER from IP ..."
         let space = rest.find(' ')?;
+        let method_word = &rest[..space];
         let after_method = &rest[space + 1..];
-        parse_for_from(after_method)?
+        let (u, i) = parse_for_from(after_method)?;
+        (u, i, format!("Failed {method_word}"))
     } else if let Some(rest) = msg.strip_prefix("Invalid user ") {
         // "Invalid user USER from IP"
-        parse_user_from(rest)?
+        let (u, i) = parse_user_from(rest)?;
+        (u, i, "Invalid user".into())
     } else {
         return None;
     };
@@ -74,10 +80,9 @@ fn parse_failed(msg: &str, event_unix: i64) -> Option<EventDetails> {
         user,
         method: "SSH".into(),
         source_ip: Some(ip),
-        source_host: None,
-        session: None,
+        reason: Some(reason),
         event_unix,
-        extra: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -96,11 +101,21 @@ fn parse_disconnected(msg: &str, event_unix: i64) -> Option<EventDetails> {
         user,
         method: "SSH".into(),
         source_ip: Some(ip),
-        source_host: None,
-        session: None,
+        reason: Some("SSH session closed".into()),
         event_unix,
-        extra: Vec::new(),
+        ..Default::default()
     })
+}
+
+fn extract_port(s: &str) -> Option<String> {
+    let idx = s.find(" port ")?;
+    let after = &s[idx + " port ".len()..];
+    let port = after.split_whitespace().next()?;
+    if port.chars().all(|c| c.is_ascii_digit()) {
+        Some(port.to_string())
+    } else {
+        None
+    }
 }
 
 /// Parse "USER from IP ..."

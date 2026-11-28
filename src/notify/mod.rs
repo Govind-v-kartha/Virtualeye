@@ -37,7 +37,7 @@ impl NotificationKind {
 }
 
 /// A classified login event (input to the notification pipeline).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EventDetails {
     pub kind: NotificationKind,
     pub user: String,
@@ -45,8 +45,15 @@ pub struct EventDetails {
     pub source_ip: Option<String>,
     pub source_host: Option<String>,
     pub session: Option<String>,
+    pub reason: Option<String>,
     pub event_unix: i64,
     pub extra: Vec<(String, String)>,
+}
+
+impl Default for NotificationKind {
+    fn default() -> Self {
+        NotificationKind::Login
+    }
 }
 
 /// A queued notification (what gets serialized to queue.json).
