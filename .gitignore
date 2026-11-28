@@ -2,3 +2,4 @@ target/
 Cargo.lock
 *.log
 dist/
+context.md
