@@ -1,0 +1,30 @@
+[Unit]
+Description=Vigil — Linux login/SSH monitor and Telegram remote control
+After=network-online.target systemd-journald.service
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/vigil start
+Restart=on-failure
+RestartSec=10
+
+# Run as root to access journald and system controls.
+User=root
+Group=root
+
+# Keep data directory secure.
+WorkingDirectory=/var/lib/vigil
+
+# Standard output goes to journald.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vigil
+
+# Allow time for graceful shutdown (sends offline notification).
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
