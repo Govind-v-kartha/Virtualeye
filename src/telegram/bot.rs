@@ -9,8 +9,10 @@ use crate::service::commands::{self, handle_pair};
 use crate::telegram::api::{self, ApiError};
 use crate::telegram::types::{CallbackQuery, Message, Update};
 use crate::telegram::ui::{
-    CB_BATTERY, CB_CANCEL, CB_FEATURES, CB_FEATURE, CB_HISTORY, CB_MENU, CB_NETWORK,
-    CB_POWER, CB_POWER_CONFIRM, CB_STATUS, CB_TAILSCALE, CB_TAILSCALE_MENU, CB_USERS,
+    NAV_MAIN, NAV_STATUS, NAV_NETWORK, NAV_BATTERY, NAV_HISTORY, NAV_FEATURES,
+    NAV_TAILSCALE, NAV_HELP,
+    CB_FEATURE, CB_POWER, CB_ACT, CB_CONFIRM, CB_CANCEL, CB_TAILSCALE,
+    CB_USERS_LIST, CB_USERS_REMOVE,
 };
 use crate::util::time::now_unix;
 
@@ -116,8 +118,26 @@ fn handle_message(ctx: &AppContext, msg: Message) -> Result<(), ApiError> {
         return Ok(());
     }
 
-    // Authorized users: show menu.
-    if let Some(mid) = commands::handle_menu(ctx, chat_id, None)? {
+    // Authorized users: dispatch slash commands or show menu.
+    let new_mid = match text.split_whitespace().next().unwrap_or("") {
+        "/menu"       => commands::handle_menu(ctx, chat_id, None)?,
+        "/status"     => commands::handle_status(ctx, chat_id, None)?,
+        "/network"    => commands::handle_network(ctx, chat_id, None)?,
+        "/battery"    => commands::handle_battery(ctx, chat_id, None)?,
+        "/history"    => commands::handle_history(ctx, chat_id, None)?,
+        "/features"   => commands::handle_features(ctx, chat_id, None)?,
+        "/tailscale"  => commands::handle_tailscale_menu(ctx, chat_id, None)?,
+        "/users"      => commands::handle_users(ctx, chat_id, None)?,
+        "/help"       => commands::handle_help(ctx, chat_id, None)?,
+        "/shutdown"   => commands::handle_power_confirm(ctx, chat_id, None, "shutdown")?,
+        "/restart"    => commands::handle_power_confirm(ctx, chat_id, None, "restart")?,
+        "/sleep"      => commands::handle_power_confirm(ctx, chat_id, None, "sleep")?,
+        "/hibernate"  => commands::handle_power_confirm(ctx, chat_id, None, "hibernate")?,
+        "/lock"       => commands::handle_power_execute(ctx, chat_id, None, "lock")?,
+        "/logout"     => commands::handle_power_confirm(ctx, chat_id, None, "logout")?,
+        _             => commands::handle_menu(ctx, chat_id, None)?,
+    };
+    if let Some(mid) = new_mid {
         ctx.janitor.track(chat_id, mid);
     }
     Ok(())
@@ -160,60 +180,54 @@ fn dispatch_callback(
     edit_id: Option<i64>,
     data: &str,
 ) -> Result<Option<i64>, ApiError> {
-    if data == CB_MENU {
-        return commands::handle_menu(ctx, chat_id, edit_id);
-    }
-    if data == CB_STATUS {
-        return commands::handle_status(ctx, chat_id, edit_id);
-    }
-    if data == CB_NETWORK {
-        return commands::handle_network(ctx, chat_id, edit_id);
-    }
-    if data == CB_BATTERY {
-        return commands::handle_battery(ctx, chat_id, edit_id);
-    }
-    if data == CB_HISTORY {
-        return commands::handle_history(ctx, chat_id, edit_id);
-    }
-    if data == CB_FEATURES {
-        return commands::handle_features(ctx, chat_id, edit_id);
-    }
-    if data == CB_TAILSCALE_MENU {
-        return commands::handle_tailscale_menu(ctx, chat_id, edit_id);
-    }
-    if data == CB_CANCEL {
-        if let Some(mid) = edit_id {
-            let _ = api::delete_message(&ctx.token, chat_id, mid);
-            ctx.janitor.untrack(chat_id, mid);
+    // nav: screens
+    if data == NAV_MAIN    { return commands::handle_menu(ctx, chat_id, edit_id); }
+    if data == NAV_STATUS  { return commands::handle_status(ctx, chat_id, edit_id); }
+    if data == NAV_NETWORK { return commands::handle_network(ctx, chat_id, edit_id); }
+    if data == NAV_BATTERY { return commands::handle_battery(ctx, chat_id, edit_id); }
+    if data == NAV_HISTORY { return commands::handle_history(ctx, chat_id, edit_id); }
+    if data == NAV_FEATURES{ return commands::handle_features(ctx, chat_id, edit_id); }
+    if data == NAV_TAILSCALE{ return commands::handle_tailscale_menu(ctx, chat_id, edit_id); }
+    if data == NAV_HELP    { return commands::handle_help(ctx, chat_id, edit_id); }
+
+    // users
+    if data == CB_USERS_LIST { return commands::handle_users(ctx, chat_id, edit_id); }
+    if let Some(id) = data.strip_prefix(CB_USERS_REMOVE) {
+        if let Ok(target) = id.parse::<i64>() {
+            return commands::handle_user_remove(ctx, chat_id, edit_id, target);
         }
-        return Ok(None);
     }
+
+    // feature toggle: ft:<index>
     if let Some(rest) = data.strip_prefix(CB_FEATURE) {
         if let Ok(idx) = rest.parse::<usize>() {
             return commands::handle_feature_toggle(ctx, chat_id, edit_id, idx);
         }
     }
-    if let Some(rest) = data.strip_prefix(CB_POWER_CONFIRM) {
-        return commands::handle_power_execute(ctx, chat_id, edit_id, rest);
+
+    // power confirm: cf:<action>
+    if let Some(action) = data.strip_prefix(CB_CONFIRM) {
+        return commands::handle_power_execute(ctx, chat_id, edit_id, action);
     }
-    if let Some(rest) = data.strip_prefix(CB_POWER) {
-        if rest == "menu" {
-            return commands::handle_power_menu(ctx, chat_id, edit_id);
-        }
-        if rest == "lock" {
-            return commands::handle_power_execute(ctx, chat_id, edit_id, "lock");
-        }
-        if rest == "logout" {
-            return commands::handle_power_confirm(ctx, chat_id, edit_id, "logout");
-        }
-        // sleep, hibernate, restart, shutdown → confirm step first
-        return commands::handle_power_confirm(ctx, chat_id, edit_id, rest);
+
+    // power cancel: cx:<action> — just go back to menu
+    if data.starts_with(CB_CANCEL) {
+        return commands::handle_menu(ctx, chat_id, edit_id);
     }
-    if let Some(rest) = data.strip_prefix(CB_TAILSCALE) {
-        return commands::handle_tailscale_toggle(ctx, chat_id, edit_id, rest == "up");
+
+    // power action: pw:<action> → show confirm
+    if let Some(action) = data.strip_prefix(CB_POWER) {
+        return commands::handle_power_confirm(ctx, chat_id, edit_id, action);
     }
-    if data.starts_with(CB_USERS) || data == "usr:" {
-        return commands::handle_users(ctx, chat_id, edit_id);
+
+    // act:lock or act:logout — immediate
+    if let Some(action) = data.strip_prefix(CB_ACT) {
+        return commands::handle_power_execute(ctx, chat_id, edit_id, action);
+    }
+
+    // tailscale toggle: ts:up / ts:down
+    if let Some(dir) = data.strip_prefix(CB_TAILSCALE) {
+        return commands::handle_tailscale_toggle(ctx, chat_id, edit_id, dir == "up");
     }
 
     Ok(None)

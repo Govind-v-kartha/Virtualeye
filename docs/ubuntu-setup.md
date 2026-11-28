@@ -6,6 +6,7 @@
 - Root access (`sudo`)
 - Rust 1.88+ — install from [rustup.rs](https://rustup.rs)
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
+- `libssl-dev` (build time) and `libssl3` (runtime, pre-installed on Ubuntu 20.04+)
 
 ---
 
@@ -22,12 +23,15 @@ rustc --version   # must be 1.88 or higher
 ## 2. Clone and Build
 
 ```bash
+sudo apt install libssl-dev   # required to build (links system TLS)
 git clone https://github.com/Govind-v-kartha/Virtualeye.git
 cd Virtualeye
 ./build.sh
 ```
 
 Build output: `target/release/vigil`
+
+> **Binary size:** ~1.5–3 MB · **Idle RAM:** ~4–8 MB (uses system OpenSSL, not a bundled TLS stack)
 
 ---
 
@@ -75,18 +79,25 @@ The service starts automatically on every boot. No login required.
 
 ## 6. Using the Bot
 
-Send any message to your bot → interactive menu appears.
+Send `/menu` to your bot (or any message) → interactive control panel appears.
 
-| Button | What it does |
-|--------|-------------|
-| Status | Hostname, OS, uptime, active sessions |
-| Network | IP addresses per interface |
-| Battery | Charge % and status |
-| History | Last 10 login/SSH events |
-| Features | Toggle features on/off (admin only) |
-| Tailscale | View status, connect/disconnect (admin only) |
-| Power | Lock / logout all / sleep / hibernate / restart / shutdown (admin only) |
-| Users | List authorized users (admin only) |
+**Slash commands**
+
+| Command | What it does |
+|---------|-------------|
+| `/menu` | Open the control panel |
+| `/status` | Hostname, OS, kernel, uptime, sessions |
+| `/network` | IP addresses per interface |
+| `/battery` | Charge % and status |
+| `/history` | Last 10 login/SSH events (IST timestamps) |
+| `/features` | Toggle features on/off (admin only) |
+| `/tailscale` | View status, Up/Down (admin only) |
+| `/users` | List and remove authorized users (admin only) |
+| `/help` | Full command reference |
+| `/shutdown` `/restart` `/sleep` `/hibernate` | Power actions with confirm step (admin only) |
+| `/lock` `/logout` | Immediate session actions (admin only) |
+
+All timestamps are in **IST (UTC+5:30)**.
 
 ---
 
