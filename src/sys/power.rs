@@ -57,9 +57,15 @@ pub fn execute(action: PowerAction) -> Result<String, String> {
     }
 }
 
+fn systemctl_args(cmd: &str) -> [&str; 2] {
+    // `-i` (--check-inhibitors=no) overrides desktop session block inhibitors (e.g. gnome-session).
+    [cmd, "-i"]
+}
+
 fn run_systemctl(cmd: &str, ok_msg: &str) -> Result<String, String> {
+    let args = systemctl_args(cmd);
     let out = std::process::Command::new("systemctl")
-        .arg(cmd)
+        .args(args)
         .output()
         .map_err(|e| format!("systemctl {cmd}: {e}"))?;
     if out.status.success() {
@@ -158,5 +164,18 @@ fn logout_all_users() -> Result<String, String> {
         Ok("User sessions logged out.".into())
     } else {
         Err(last_error.unwrap_or_else(|| "No active user session to log out.".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systemctl_ignores_inhibitors() {
+        assert_eq!(systemctl_args("reboot"), ["reboot", "-i"]);
+        assert_eq!(systemctl_args("poweroff"), ["poweroff", "-i"]);
+        assert_eq!(systemctl_args("suspend"), ["suspend", "-i"]);
+        assert_eq!(systemctl_args("hibernate"), ["hibernate", "-i"]);
     }
 }
